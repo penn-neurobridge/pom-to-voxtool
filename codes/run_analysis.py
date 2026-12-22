@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # allow 'import pom_io
 
 import export  # noqa: E402
 import plotting  # noqa: E402
-from ct_select import select_ct  # noqa: E402
+from ct_select import NoUsableCT, select_ct  # noqa: E402
 from pom_io import classify_pom_files, read_pom  # noqa: E402
 from preprocessing import fit_contacts, load_ct  # noqa: E402
 from soz import tag_contacts  # noqa: E402
@@ -65,7 +65,13 @@ def main(argv=None) -> int:
         fit = fit_contacts(contacts, ct, args.metal_hu)
         candidates = pd.DataFrame([{"nifti": args.ct.name, "status": "selected", "reason": "given with --ct"}])
     else:
-        ct, fit, candidates = select_ct(imaging, contacts, args.metal_hu)
+        try:
+            ct, fit, candidates = select_ct(imaging, contacts, args.metal_hu)
+        except NoUsableCT as err:
+            export.write_candidates_csv(err.table, out_dir / "ct_candidates.csv")
+            print(f"[{subject}] ERROR: {err}. Every series and why it was rejected: {out_dir / 'ct_candidates.csv'}\n"
+                  f"[{subject}] Add the post-op CT to the Imaging folder, or pass it with --ct.")
+            return 2
     print(f"[{subject}] CT: {ct.path.name}  voxel {ct.pixdim.round(3)} mm, shape {ct.shape}")
     print(f"[{subject}] fit: median {fit.median_mm:.2f} mm to metal, "
           f"{fit.n_within_1mm}/{len(contacts)} contacts within 1 mm")

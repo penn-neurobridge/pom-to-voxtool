@@ -28,6 +28,14 @@ MIN_METAL_VOXELS = 1000   # fewer bright voxels than this = no implanted electro
 TIE_TOLERANCE = 0.01      # voxel volumes within 1 % count as the same resolution
 
 
+class NoUsableCT(RuntimeError):
+    """Raised when no series qualifies; carries the candidates table for reporting."""
+
+    def __init__(self, message: str, table: pd.DataFrame):
+        super().__init__(message)
+        self.table = table
+
+
 def _stem(path: Path) -> str:
     return re.sub(r"\.nii(\.gz)?$", "", path.name)
 
@@ -99,7 +107,7 @@ def select_ct(imaging_dir: str | Path, pom: pd.DataFrame | None, metal_hu: float
 
     candidates = table[table["status"] == "candidate"].sort_values("voxel_volume_mm3")
     if candidates.empty:
-        raise RuntimeError(f"No usable CT found in {imaging_dir}; see the candidates table.")
+        raise NoUsableCT(f"No usable CT found in {imaging_dir}", table)
 
     # Walk down from the finest resolution, loading CTs only as needed.
     loaded: dict[str, CT] = {}
@@ -118,7 +126,7 @@ def select_ct(imaging_dir: str | Path, pom: pd.DataFrame | None, metal_hu: float
         best_volume = best_volume or row["voxel_volume_mm3"]
 
     if not loaded:
-        raise RuntimeError("No candidate CT contains electrode metal.")
+        raise NoUsableCT("No candidate CT contains electrode metal", table)
 
     # Tie-break on how well the .pom contacts sit on each CT's metal.
     fits: dict[str, FitResult] = {}
