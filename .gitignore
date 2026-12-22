@@ -1,0 +1,11 @@
+# Patient data and patient-derived results stay out of version control
+input/**
+!input/.gitkeep
+output/**
+!output/.gitkeep
+
+# Python / uv
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
