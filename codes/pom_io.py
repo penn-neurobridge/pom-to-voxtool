@@ -53,7 +53,50 @@ def read_pom(path: str | Path) -> pd.DataFrame:
     table = pd.DataFrame({"label": labels, "pom_x": xyz[:, 0], "pom_y": xyz[:, 1], "pom_z": xyz[:, 2], "color": colors})
     # electrode name = label without its trailing contact number ('RX12' -> 'RX')
     table.insert(1, "electrode", table["label"].str.replace(r"\d+$", "", regex=True))
+    # remembered so later steps can tell what the numbers mean; kept as a plain list
+    # because pandas compares attrs when merging and cannot compare arrays
+    trafo = read_trafo(text)
+    table.attrs["trafo"] = None if trafo is None else trafo.tolist()
     return table
+
+
+def read_trafo(text: str) -> np.ndarray | None:
+    """The 4x4 POINT_TRAFO block, or None if the file has none.
+
+    Layout: row 0 = [scale 0 0 0]; rows 1-3 = [offset, 3x3 matrix L].
+    A location p in the file means  curry_mm = (offset + L @ p) / scale.
+    """
+    values = [float(v) for line in _block(text, "POINT_TRAFO") for v in line.split()]
+    return np.array(values).reshape(4, 4) if len(values) == 16 else None
+
+
+def curry_mm(pom: pd.DataFrame) -> np.ndarray:
+    """Contact positions in Curry's head frame, in millimetres (true geometry, no voxel units)."""
+    xyz = pom[["pom_x", "pom_y", "pom_z"]].to_numpy(float)
+    trafo = pom.attrs.get("trafo")
+    if trafo is None:
+        return xyz
+    trafo = np.asarray(trafo)
+    return (xyz @ trafo[1:, 1:].T + trafo[1:, 0]) / trafo[0, 0]
+
+
+def make_labels_unique(pom: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
+    """Give every contact a unique label by numbering each electrode 1..n in file order.
+
+    Some leads are labelled per contact group (RT1-RT5, RT1-RT5, RT1-RT4 on one
+    14-contact lead). voxTool needs one unique name per contact, so only
+    electrodes whose labels repeat are renumbered. The original name is kept in
+    'pom_label'. Returns (table, names of the renumbered electrodes).
+    """
+    out = pom.copy()
+    out.attrs = dict(pom.attrs)
+    out["pom_label"] = out["label"]
+    repeated = out.groupby("electrode")["label"].apply(lambda s: s.duplicated().any())
+    renumbered = [e for e, flag in repeated.items() if flag]
+    for electrode in renumbered:
+        rows = out.index[out["electrode"] == electrode]
+        out.loc[rows, "label"] = [f"{electrode}{n}" for n in range(1, len(rows) + 1)]
+    return out, renumbered
 
 
 @dataclass

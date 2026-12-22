@@ -40,7 +40,7 @@ def write_soz_list(contacts: pd.DataFrame, path: Path) -> None:
 
 
 def write_contacts_csv(contacts: pd.DataFrame, path: Path) -> None:
-    cols = ["label", "electrode", "vox_i", "vox_j", "vox_k", "R", "A", "S",
+    cols = ["label", "pom_label", "electrode", "vox_i", "vox_j", "vox_k", "R", "A", "S",
             "dist_to_metal_mm", "is_soz", "other_tagged", "pom_x", "pom_y", "pom_z"]
     contacts[cols].round(3).to_csv(path, index=False)
 

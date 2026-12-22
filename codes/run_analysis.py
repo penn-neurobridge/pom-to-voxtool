@@ -22,9 +22,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # allow 'import pom_io
 import export  # noqa: E402
 import plotting  # noqa: E402
 from ct_select import NoUsableCT, select_ct  # noqa: E402
-from pom_io import classify_pom_files, read_pom  # noqa: E402
-from preprocessing import fit_contacts, load_ct  # noqa: E402
+from pom_io import classify_pom_files, make_labels_unique, read_pom  # noqa: E402
+from preprocessing import load_ct  # noqa: E402
+from registration import fit_pom_to_ct  # noqa: E402
 from soz import tag_contacts  # noqa: E402
+
+
+MAX_MEDIAN_MM = 1.0  # a worse overall fit means the contacts do not belong to this CT: write no results
+FAR_MM = 2.0  # contacts farther than this from any metal are flagged as outliers
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -58,11 +63,15 @@ def main(argv=None) -> int:
         sys.exit(f"No main .pom file found in {args.input}")
     contacts = read_pom(poms.main)
     print(f"[{subject}] {poms.main.name}: {len(contacts)} contacts on {contacts['electrode'].nunique()} electrodes")
+    contacts, renumbered = make_labels_unique(contacts)
+    if renumbered:
+        print(f"[{subject}] repeated labels on {renumbered}: renumbered 1..n per electrode "
+              f"(original names kept in pom_label)")
 
     # 2) choose the CT and fit the contacts onto its metal
     if args.ct:
         ct = load_ct(args.ct)
-        fit = fit_contacts(contacts, ct, args.metal_hu)
+        fit = fit_pom_to_ct(contacts, ct, args.metal_hu)
         candidates = pd.DataFrame([{"nifti": args.ct.name, "status": "selected", "reason": "given with --ct"}])
     else:
         try:
@@ -73,12 +82,23 @@ def main(argv=None) -> int:
                   f"[{subject}] Add the post-op CT to the Imaging folder, or pass it with --ct.")
             return 2
     print(f"[{subject}] CT: {ct.path.name}  voxel {ct.pixdim.round(3)} mm, shape {ct.shape}")
+    print(f"[{subject}] placement: {fit.method}")
     print(f"[{subject}] fit: median {fit.median_mm:.2f} mm to metal, "
           f"{fit.n_within_1mm}/{len(contacts)} contacts within 1 mm")
+
+    if fit.median_mm > MAX_MEDIAN_MM:
+        export.write_candidates_csv(candidates, out_dir / "ct_candidates.csv")
+        print(f"[{subject}] ERROR: the contacts do not fit this CT (median {fit.median_mm:.2f} mm, limit "
+              f"{MAX_MEDIAN_MM:g} mm). No electrodes.txt written. Check that the CT and .pom are from the same implant.")
+        return 3
 
     contacts[["vox_i", "vox_j", "vox_k"]] = fit.vox
     contacts[["R", "A", "S"]] = fit.ras
     contacts["dist_to_metal_mm"] = fit.dist_mm
+    far = contacts[contacts["dist_to_metal_mm"] > FAR_MM]
+    if len(far):
+        print(f"[{subject}] WARNING: {len(far)} contact(s) more than {FAR_MM:g} mm from metal: " +
+              ", ".join(f"{r.label} ({r.dist_to_metal_mm:.1f} mm)" for r in far.itertuples()))
 
     # 3) SOZ
     contacts, soz_source = tag_contacts(contacts, poms)
@@ -102,6 +122,10 @@ def main(argv=None) -> int:
         "n_contacts": len(contacts),
         "fit_median_mm": round(fit.median_mm, 3),
         "fit_within_1mm": fit.n_within_1mm,
+        "fit_method": fit.method,
+        "pom_to_ct_ras_matrix": None if fit.transform is None else fit.transform.round(5).tolist(),
+        "renumbered_electrodes": renumbered,
+        "outlier_contacts_gt_2mm": {r.label: round(r.dist_to_metal_mm, 2) for r in far.itertuples()},
         "metal_hu": args.metal_hu,
         "soz_rule": soz_source,
         "soz_contacts": contacts.loc[contacts["is_soz"], "label"].tolist(),
@@ -110,6 +134,7 @@ def main(argv=None) -> int:
     # 5) figures
     if not args.no_figures:
         plotting.plot_mip(ct, contacts, f"{subject} - {ct.path.name}", fig_dir / "mip_contacts.png")
+        plotting.plot_along_electrodes(ct, contacts, f"{subject} - {ct.path.name}", fig_dir / "along_electrodes.png")
         plotting.plot_fit_quality(contacts, fig_dir / "fit_quality.png")
         if "voxel_volume_mm3" in candidates:
             plotting.plot_ct_candidates(candidates, fig_dir / "ct_candidates.png")

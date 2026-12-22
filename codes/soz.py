@@ -14,7 +14,7 @@ import warnings
 import numpy as np
 import pandas as pd
 
-from pom_io import PomSet, read_pom
+from pom_io import PomSet, make_labels_unique, read_pom
 
 SOZ_COLOR = 2
 
@@ -28,7 +28,9 @@ def tag_contacts(contacts: pd.DataFrame, poms: PomSet) -> tuple[pd.DataFrame, st
 
     soz_colors = None
     if poms.soz is not None:
-        soz_table = read_pom(poms.soz)
+        # same renumbering as the main file, so repeated labels (RT1, RT1, ...) cannot collide
+        soz_table, _ = make_labels_unique(read_pom(poms.soz))
+        _check_same_positions(out, soz_table, poms.soz.name)
         soz_colors = dict(zip(soz_table["label"], soz_table["color"]))
         other = {lab: c for lab, c in soz_colors.items() if c not in (0, SOZ_COLOR)}
         out["other_tagged"] = out["label"].map(lambda lab: f"color {other[lab]}" if lab in other else "")

@@ -10,6 +10,7 @@ matplotlib.use("Agg")  # write files only, never open windows
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from scipy.ndimage import map_coordinates
 
 from preprocessing import CT
 
@@ -81,6 +82,44 @@ def plot_electrode_slices(ct: CT, contacts: pd.DataFrame, electrode: str, path: 
         _style(ax, f"{name} (+/-{slab_mm:g} mm)", labels)
     fig.suptitle(f"{ct.path.name} - electrode {electrode}", color="white")
     fig.savefig(path, dpi=110, facecolor="black", bbox_inches="tight")
+    plt.close(fig)
+
+
+def plot_along_electrodes(ct: CT, contacts: pd.DataFrame, title: str, path: Path) -> None:
+    """One panel per electrode: the CT resliced along the shaft (+/-1.5 mm projection) with its contacts."""
+    names = list(contacts["electrode"].unique())
+    n_rows = int(np.ceil(len(names) / 4))
+    fig, axes = plt.subplots(n_rows, 4, figsize=(22, 3.6 * n_rows), squeeze=False)
+    for ax in axes.ravel()[len(names):]:
+        ax.axis("off")
+    for ax, name in zip(axes.ravel(), names):
+        mine = contacts[contacts["electrode"] == name]
+        mm = mine[["vox_i", "vox_j", "vox_k"]].to_numpy(float) * ct.pixdim
+        centre = mm.mean(axis=0)
+        along = np.linalg.svd(mm - centre)[2][0]
+        along = along if along @ (mm[-1] - mm[0]) >= 0 else -along
+        # second in-plane axis: whichever array axis is most perpendicular to the shaft
+        across = np.eye(3)[np.argmin(np.abs(along))]
+        across = across - (across @ along) * along
+        across /= np.linalg.norm(across)
+        normal = np.cross(along, across)
+        u, v = (mm - centre) @ along, (mm - centre) @ across
+        uu, vv = np.meshgrid(np.arange(u.min() - 12, u.max() + 12, 0.4), np.arange(-14, 14, 0.4))
+        plane = centre + uu[..., None] * along + vv[..., None] * across
+        slab = [map_coordinates(ct.hu, np.moveaxis((plane + d * normal) / ct.pixdim, -1, 0), order=1, cval=-1024)
+                for d in np.arange(-1.5, 1.6, 0.5)]
+        ax.imshow(np.max(slab, axis=0), cmap="gray", vmin=MIP_WINDOW[0] - 400, vmax=MIP_WINDOW[1], origin="lower",
+                  extent=(uu.min(), uu.max(), vv.min(), vv.max()))
+        ax.scatter(u, v, marker="+", s=70, c=_contact_colors(mine))
+        for i in (0, -1):
+            ax.annotate(mine["label"].iloc[i], (u[i], v[i]), xytext=(0, 10), textcoords="offset points",
+                        color="yellow", ha="center")
+        near = int((mine["dist_to_metal_mm"] <= 1).sum())
+        ax.set_title(f"{name}: {near}/{len(mine)} within 1 mm of metal", fontsize=11)
+        ax.set_xlabel("mm along electrode")
+    fig.suptitle(f"{title} (red = SOZ, orange = other tagged, blue = rest)", fontsize=14)
+    fig.tight_layout(rect=(0, 0, 1, 0.97))
+    fig.savefig(path, dpi=90)
     plt.close(fig)
 
 

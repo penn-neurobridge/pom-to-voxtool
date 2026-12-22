@@ -37,6 +37,8 @@ class FitResult:
     vox: np.ndarray         # (n, 3) float 0-based voxel indices in the CT
     ras: np.ndarray         # (n, 3) scanner mm
     dist_mm: np.ndarray     # (n,) distance of each contact to the nearest metal voxel
+    method: str = "CT voxel grid + ICP"            # how the contacts were placed
+    transform: np.ndarray | None = None            # 4x4 pom frame (mm) -> scanner RAS, registration path only
 
     @property
     def median_mm(self) -> float:

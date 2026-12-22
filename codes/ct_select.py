@@ -21,7 +21,8 @@ import nibabel as nib
 import numpy as np
 import pandas as pd
 
-from preprocessing import CT, FitResult, fit_contacts, load_ct
+from preprocessing import CT, FitResult, load_ct
+from registration import fit_pom_to_ct
 
 MIN_SLICES = 100          # a full head at <= 1 mm slices
 MIN_METAL_VOXELS = 1000   # fewer bright voxels than this = no implanted electrodes
@@ -132,7 +133,7 @@ def select_ct(imaging_dir: str | Path, pom: pd.DataFrame | None, metal_hu: float
     fits: dict[str, FitResult] = {}
     if pom is not None:
         for name, ct in loaded.items():
-            fits[name] = fit_contacts(pom, ct, metal_hu)
+            fits[name] = fit_pom_to_ct(pom, ct, metal_hu)
             idx = table.index[table["nifti"] == name][0]
             table.loc[idx, "fit_median_mm"] = round(fits[name].median_mm, 3)
             table.loc[idx, "fit_within_1mm"] = f"{fits[name].n_within_1mm}/{len(pom)}"
