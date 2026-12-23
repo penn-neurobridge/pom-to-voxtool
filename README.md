@@ -8,6 +8,7 @@ inputs needed for [ieeg-recon](https://github.com/penn-neurobridge/ieeg-recon):
 | `electrodes.txt` | contact voxel coordinates in [voxTool](https://github.com/penn-neurobridge/voxTool) format | `ieeg-recon --elec` |
 | `CT.nii.gz` | the scan the contacts belong to: a post-op CT, or an MRI with the CT merged in (contacts are in its voxel grid) | `ieeg-recon --ct` |
 | `CT.json` | that CT's JSON sidecar, copied unchanged | scan details for `CT.nii.gz` |
+| `T1.nii.gz`, `T1.json` | the pre-implant T1 MRI and its JSON, if you name one with `--t1` | `ieeg-recon --t1` |
 | `soz_electrodes.txt` | seizure-onset-zone contact labels, one per line | your analysis |
 
 ## Quick start
@@ -40,7 +41,8 @@ docker run -v "$(pwd)/output/Id_01:/data/input" -v "/path/to/out:/data/output" \
   --elec /data/input/electrodes.txt --output-dir /data/output --modules "1,2,3,4"
 ```
 
-(You still need to add the patient's pre-implant `T1.nii.gz`.)
+The T1 is not picked automatically: name it with `--t1 path/to/scan.nii.gz`. Use one acquired before the
+implant. A scan taken afterwards can show electrode holes in the skull or ablation lesions.
 
 ## The example: Id_01
 
@@ -185,6 +187,7 @@ which gives the reason for every series.
 | `--imaging` | `<input>/Imaging` | imaging folder |
 | `--pom` | auto | main `.pom` file |
 | `--ct` | auto | skip selection and use this CT |
+| `--t1` | none | pre-implant T1 to copy, with its JSON, to `T1.nii.gz` |
 | `--metal-hu` | 2500 | HU threshold for electrode metal |
 | `--no-figures` | off | skip figures |
 

@@ -7,6 +7,7 @@ Writes to <input>/voxtool/ (or to <output>/<subject>/ if --output is given):
     electrodes.txt      voxTool format, voxel indices in CT.nii.gz   (-> ieeg-recon --elec)
     CT.nii.gz           the scan the contacts belong to              (-> ieeg-recon --ct)
     CT.json             the JSON sidecar of that CT, copied unchanged
+    T1.nii.gz, T1.json  only with --t1: the MRI you name             (-> ieeg-recon --t1)
     soz_electrodes.txt  SOZ contact labels, one per line
     contacts.csv, ct_candidates.csv, run_summary.json, figures/*.png
 """
@@ -47,6 +48,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--imaging", type=Path, help="Imaging folder (default: <input>/Imaging)")
     p.add_argument("--pom", type=Path, help="main .pom file (default: auto-detected in --input, then in --input/curry)")
     p.add_argument("--ct", type=Path, help="use this CT instead of auto-selecting one")
+    p.add_argument("--t1", type=Path, help="pre-implant T1 MRI to copy, with its JSON, to T1.nii.gz")
     p.add_argument("--metal-hu", type=float, default=2500.0,
                    help="HU above which a voxel counts as electrode metal (default 2500)")
     p.add_argument("--no-figures", action="store_true", help="skip the QA figures")
@@ -69,6 +71,9 @@ def run(args: argparse.Namespace, temp_dir: Path) -> int:
     imaging = args.imaging or args.input / "Imaging"
     out_dir = args.output / subject if args.output else args.input / "voxtool"
     fig_dir = out_dir / "figures"
+
+    if args.t1 and not args.t1.is_file():
+        sys.exit(f"--t1 file not found: {args.t1}")
 
     # 1) .pom files
     pom_dir = args.input if any(args.input.glob("*.pom")) else args.input / "curry"
@@ -130,6 +135,11 @@ def run(args: argparse.Namespace, temp_dir: Path) -> int:
     ct_json = export.copy_scan(ct.path, out_dir / "CT.nii.gz")
     if ct_json is None:
         print(f"[{subject}] WARNING: {ct.path.name} has no JSON sidecar, so no CT.json was written")
+    t1_json = None
+    if args.t1:
+        t1_json = export.copy_scan(args.t1, out_dir / "T1.nii.gz")
+        if t1_json is None:
+            print(f"[{subject}] WARNING: {args.t1.name} has no JSON sidecar, so no T1.json was written")
     export.write_soz_lists(contacts, soz_sets, out_dir)
     export.write_contacts_csv(contacts, out_dir / "contacts.csv")
     export.write_candidates_csv(candidates, out_dir / "ct_candidates.csv")
@@ -137,6 +147,8 @@ def run(args: argparse.Namespace, temp_dir: Path) -> int:
         "subject": subject,
         "ct_source": str(dicom or ct.path),
         "ct_json_source": "made from the DICOM files by dcm2niix" if dicom else str(ct_json) if ct_json else None,
+        "t1_source": str(args.t1) if args.t1 else None,
+        "t1_json_source": str(t1_json) if t1_json else None,
         "ct_voxel_mm": ct.pixdim.tolist(),
         "ct_shape": list(ct.shape),
         "pom_main": poms.main.name,
