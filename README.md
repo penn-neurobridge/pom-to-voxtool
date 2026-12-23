@@ -6,7 +6,8 @@ inputs needed for [ieeg-recon](https://github.com/penn-neurobridge/ieeg-recon):
 | Output | What it is | Used as |
 |---|---|---|
 | `electrodes.txt` | contact voxel coordinates in [voxTool](https://github.com/penn-neurobridge/voxTool) format | `ieeg-recon --elec` |
-| `CT.nii.gz` | the highest-resolution post-op CT (contacts are in its voxel grid) | `ieeg-recon --ct` |
+| `CT.nii.gz` | the scan the contacts belong to: a post-op CT, or an MRI with the CT merged in (contacts are in its voxel grid) | `ieeg-recon --ct` |
+| `CT.json` | that CT's JSON sidecar, copied unchanged | scan details for `CT.nii.gz` |
 | `soz_electrodes.txt` | seizure-onset-zone contact labels, one per line | your analysis |
 
 ## Quick start
@@ -14,11 +15,21 @@ inputs needed for [ieeg-recon](https://github.com/penn-neurobridge/ieeg-recon):
 ```bash
 uv sync
 uv run python codes/run_analysis.py --help
-uv run python codes/run_analysis.py --input input/Id_01 --output output/
-uv run python codes/run_analysis.py --input input/Id_02 --output output/
+uv run python codes/run_analysis.py --input /path/to/data/Id_01
+uv run python codes/run_analysis.py --input /path/to/data/Id_02
 ```
 
-Each takes about a minute or less. Results go to `output/<subject>/`.
+Each takes about a minute or less. The scans and `.pom` files are read where they are, and the results
+go to a `voxtool/` folder inside the same patient folder:
+
+```
+data/Id_01/
+  Imaging/     # NIfTI + JSON (input, not changed)
+  curry/       # .pom files (input, not changed); they can also sit directly in Id_01/
+  voxtool/     # results
+```
+
+To write somewhere else, add `--output output/`; results then go to `output/<subject>/`.
 
 Then, for ieeg-recon:
 
@@ -43,8 +54,7 @@ input/Id_01/
   Id_01_CTxyNo_SOZonly.pom     # only the 18 SOZ contacts
 ```
 
-Expected result: CT `N08_00A_PostOp_SEEG_DBS_48268.nii.gz`, 149/149 contacts within 1 mm of
-electrode metal (median 0.27 mm), 18 SOZ contacts (ROP1-2, RJ1-6, RP1-6, RK5-8).
+Expected result: 149/149 contacts within 1 mm of electrode metal (median 0.27 mm), 18 SOZ contacts.
 
 ## The example: Id_02 (head-frame `.pom`)
 
@@ -64,7 +74,7 @@ uv run python codes/run_analysis.py --input input/Id_02 --output output/
 
 Expected result: 149/149 contacts within 1 mm of metal (median 0.27 mm), 19 SOZ contacts, RT and RP
 renumbered. The folder holds two copies of the same CT under different names; either gives the same
-contacts. Add `--ct <file>` to choose one.
+contacts, and the one with the more complete JSON is used.
 
 ## Check that a run reproduces
 
@@ -83,14 +93,14 @@ The patient data is not in this repository: get the `input/` folders separately.
 
 ## Inputs
 
-**Patient folder (`--input`)** containing `Imaging/` and the `.pom` files. Roles are detected
+**Patient folder (`--input`)** containing `Imaging/` and the `.pom` files (directly inside it or in `curry/`). Roles are detected
 from file names (spaces/underscores/case ignored):
 
 | Name contains | Role |
 |---|---|
-| `SOZonly` / `SOZ only` | SOZ-only contacts |
-| `SOZ` | all contacts with SOZ colour codes |
-| neither (and not `IED`, `interictal`, `RFA`, `test`) | main contact list |
+| `SOZ` | contacts with SOZ colour codes (there can be several files) |
+| `CTxyNo`, without `SOZ` | main contact list, preferred |
+| none of these (and not `IED`, `interictal`, `RFA`, `test`) | main contact list if there is no `CTxyNo` file |
 | `MRxyNo`, `T1MRI`, `BRAVO`, `MPRAGE` | skipped with a warning (MRI-space coordinates) |
 
 **`.pom` blocks used** (Curry point file, plain text):
@@ -111,30 +121,41 @@ main and SOZ files. The original name is kept as `pom_label` in `contacts.csv`.
 ## How it works
 
 1. **Read the `.pom` files** (`codes/pom_io.py`).
-2. **Pick the CT** (`codes/ct_select.py`). A series is kept if it is `Modality: CT`, axial, has at least
-   100 slices, and is not an electrode-localization overlay (those are MR images labelled CT).
-   The rest are ranked by voxel volume (smaller = higher resolution). The finest ones must
-   contain metal (more than 1000 voxels above 2500 HU). If several tie, the one the contacts fit best wins.
+2. **Pick the scan** (`codes/ct_select.py`). These places are searched in order, stopping at the first
+   one with a scan that fits (90 % of contacts within 1 mm of metal, median 1 mm or less):
+   1. CTs in `Imaging/`: `Modality: CT`, axial, at least 100 slices, more than 1000 voxels above 2500 HU.
+   2. CTs in other sub-folders of the patient folder, such as `id/`. A JSON sidecar is not required here.
+   3. DICOM series under `Imaging/`, converted with `dcm2niix` (must be installed) in a temporary folder.
+   4. `Electrode Localization` scans in `Imaging/`: an MRI with the CT's metal merged in.
+
+   A `.pom` marked on a CT already lies on that CT's metal **before any fitting**, so this is tested first
+   and settles which CT it is. If no CT passes, the contacts are fitted to the finest CTs, then coarser ones.
+   When scans of one acquisition are equally good (such as a dual-energy pair), the order is: highest tube voltage,
+   no metal-artefact filter (iMAR), sharpest kernel, most complete JSON.
 3. **Fit the contacts.** *CT-grid `.pom`* (`codes/preprocessing.py`): start from `[x, (ny-1)-y, z]`, then run a rigid
    iterative-closest-point fit that moves all contacts together onto the CT's metal voxels.
    *Head-frame `.pom`* (`codes/registration.py`): the file does not say where the CT is, so search all
    24 axis orientations and a grid of shifts against metal deep in the head, then refine with the same
    rigid fit against all metal. No scaling or per-contact adjustment is applied in either case.
    CT values are converted to Hounsfield units using the NIfTI scale factors.
-4. **Tag SOZ** (`codes/soz.py`). Use the SOZ-only file if present, otherwise colour 2 in the SOZ file.
-   Other non-zero colours are reported as `other_tagged`.
+   *MRI + CT overlay:* same search, using the spots that stand out most from their surroundings as metal.
+4. **Tag SOZ** (`codes/soz.py`). SOZ = colour 2 in the SOZ files. Files listing every contact are used before
+   partial ones. If files mark different contacts (such as one file per seizure type), each set is kept
+   under its own name. Other non-zero colours are reported as `other_tagged`.
 5. **Write outputs** (`codes/export.py`) and **QA figures** (`codes/plotting.py`).
    `codes/run_analysis.py` is the command-line entry point that runs the steps in order.
 
-## Outputs (`output/<subject>/`)
+## Outputs (`<input>/voxtool/`, or `<output>/<subject>/`)
 
 | File | Contents |
 |---|---|
 | `electrodes.txt` | tab-separated `label  i  j  k  D  N 1`; `i j k` = integer **0-based** voxel indices in `CT.nii.gz`; `D` = depth lead; `N` = contacts on that electrode |
 | `CT.nii.gz` | copy of the selected CT |
+| `CT.json` | copy of that CT's JSON sidecar; if it has none, a warning is printed and no file is written |
 | `soz_electrodes.txt` | SOZ contact labels |
+| `soz_electrodes_<set>.txt` | only if the SOZ files mark different contacts: one list per set (`soz_electrodes.txt` then has all of them, and `contacts.csv` a `soz_set` column) |
 | `contacts.csv` | `label, pom_label, electrode, vox_i/j/k` (float, 0-based), `R, A, S` (scanner mm), `dist_to_metal_mm`, `is_soz`, `other_tagged`, original `pom_x/y/z` |
-| `ct_candidates.csv` | every series in `Imaging/`, with resolution, status (`selected` / `not chosen` / `rejected`) and the reason |
+| `ct_candidates.csv` | every series considered, with resolution, status (`selected` / `not chosen` / `rejected`) and the reason |
 | `run_summary.json` | chosen CT, fit statistics, `.pom` files and SOZ rule used |
 | `figures/mip_contacts.png` | maximum-intensity projections with contacts (red SOZ, orange other tagged, blue rest) |
 | `figures/along_electrodes.png` | CT resliced along every electrode with its contacts: the quickest check of the fit |
@@ -148,15 +169,18 @@ main and SOZ files. The original name is kept as `pom_label` in `contacts.csv`.
 | Exit code | Meaning | What to do |
 |---|---|---|
 | 0 | results written | look at `figures/along_electrodes.png` |
-| 2 | no usable post-implant CT in `Imaging/` | read the reasons in `ct_candidates.csv`; add the CT or pass `--ct` |
-| 3 | median fit worse than 1 mm | the CT and `.pom` are probably from different implants; try another CT with `--ct` |
+| 2 | no scan shows electrodes that match the contacts | add the CT, or pass it with `--ct` |
+| 3 | the scan given with `--ct` does not fit (median worse than 1 mm) | the CT and `.pom` are probably from different implants; try another CT with `--ct` |
+
+After a failed run nothing is written to the patient folder. Add `--output <folder>` to get `ct_candidates.csv`,
+which gives the reason for every series.
 
 ## Options
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `--input` | required | patient folder |
-| `--output` | required | output root |
+| `--output` | `<input>/voxtool` | output root; results go to `<output>/<subject>/` |
 | `--subject` | name of `--input` | output sub-folder name |
 | `--imaging` | `<input>/Imaging` | imaging folder |
 | `--pom` | auto | main `.pom` file |

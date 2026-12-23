@@ -101,11 +101,10 @@ def make_labels_unique(pom: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
 
 @dataclass
 class PomSet:
-    """The .pom files of one patient, sorted by role (None if missing)."""
+    """The .pom files of one patient, sorted by role."""
 
-    main: Path | None
-    soz: Path | None
-    soz_only: Path | None
+    main: Path | None       # full contact list, None if missing
+    soz: list[Path]         # every file with SOZ in its name (empty if none)
 
 
 def _normalise(name: str) -> str:
@@ -113,17 +112,22 @@ def _normalise(name: str) -> str:
 
 
 def classify_pom_files(folder: str | Path) -> PomSet:
-    """Find the main, SOZ and SOZ-only .pom files in a folder by their names."""
-    main = soz = soz_only = None
+    """Find the main and SOZ .pom files in a folder by their names.
+
+    Several main files can exist (one per scan the contacts were shown on). The
+    one marked on a CT ('CTxyNo') is preferred.
+    """
+    mains, soz = [], []
     for path in sorted(Path(folder).glob("*.pom")):
         key = _normalise(path.stem)
-        if any(hint in key for hint in MRI_SPACE_HINTS):
-            warnings.warn(f"{path.name} looks like MRI-space coordinates; skipping it", stacklevel=2)
+        if path.name.startswith("._"):
             continue
-        if "sozonly" in key:
-            soz_only = soz_only or path
-        elif "soz" in key:
-            soz = soz or path
+        if "soz" in key:
+            soz.append(path)
+        elif any(hint in key for hint in MRI_SPACE_HINTS):
+            warnings.warn(f"{path.name} looks like MRI-space coordinates; skipping it", stacklevel=2)
         elif not any(tag in key for tag in ("ied", "interictal", "rfa", "test")):
-            main = main or path
-    return PomSet(main=main, soz=soz, soz_only=soz_only)
+            mains.append(path)
+    mains.sort(key=lambda p: "ctxyno" not in _normalise(p.stem))
+    soz.sort(key=lambda p: "test" in _normalise(p.stem))
+    return PomSet(main=mains[0] if mains else None, soz=soz)

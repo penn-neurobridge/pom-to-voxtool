@@ -73,6 +73,12 @@ def initial_voxels(pom: pd.DataFrame, ct: CT) -> np.ndarray:
     return np.column_stack([pom["pom_x"], (ny - 1) - pom["pom_y"], pom["pom_z"]])
 
 
+def n_on_metal_as_stored(pom: pd.DataFrame, ct: CT, metal_hu: float) -> int:
+    """Contacts within 1 mm of metal before any fitting (nearly all, if they were marked on this very CT)."""
+    dist, _ = cKDTree(metal_points_mm(ct, metal_hu)).query(initial_voxels(pom, ct) * ct.pixdim)
+    return int(np.sum(dist <= 1.0))
+
+
 def kabsch(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Best rotation R and shift t so that b ~= a @ R.T + t."""
     ca, cb = a.mean(axis=0), b.mean(axis=0)

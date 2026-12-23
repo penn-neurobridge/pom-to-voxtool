@@ -39,6 +39,7 @@ COARSE_SIGMA_MM = 6.0       # softness of the coarse score
 METAL_SUBSAMPLE = 7         # coarse score uses every 7th metal voxel
 TOP_PER_ROTATION = 3        # coarse candidates per rotation that get ICP-refined
 POLISH_RADII_MM = np.full(40, 2.0)  # final ICP: only metal within 2 mm of a contact counts
+OVERLAY_METAL_MM3 = 45.0    # metal volume per contact looked for in an MRI + CT overlay
 OK_MEDIAN_MM = 1.0          # warn if the final fit is worse than this
 
 
@@ -143,6 +144,32 @@ def fit_by_registration(pom: pd.DataFrame, ct: CT, metal_hu: float = 2500.0) -> 
         warnings.warn(f"registration to {ct.path.name} is poor (median {result.median_mm:.2f} mm); "
                       "the contacts may not belong to this CT", stacklevel=2)
     return result
+
+
+def fit_to_overlay(pom: pd.DataFrame, scan: CT) -> FitResult:
+    """Fit to an 'Electrode Localization' scan: an MRI with the CT's metal merged into it.
+
+    Its brightness is not in HU and skull or vessels can be as bright as metal, so
+    metal is taken as the spots that stand out most from their surroundings.
+    """
+    contacts_mm = curry_mm(pom)
+    spots = (ndimage.gaussian_filter(scan.hu, 0.7 / scan.pixdim) - ndimage.gaussian_filter(scan.hu, 4 / scan.pixdim))
+    head = ndimage.binary_fill_holes(ndimage.binary_opening(scan.hu > HEAD_HU, iterations=2))
+    deep = ndimage.distance_transform_edt(head, sampling=scan.pixdim) > MIN_DEPTH_MM
+    n_spots = int(OVERLAY_METAL_MM3 * len(pom) / scan.pixdim.prod())
+    if deep.sum() < 3 * n_spots:
+        raise ValueError(f"{scan.path.name}: no head found")
+    limit = np.partition(spots[deep], -n_spots)[-n_spots]
+    coarse, _ = global_rigid_search(contacts_mm, nib.affines.apply_affine(scan.affine, np.argwhere(deep & (spots > limit))))
+
+    tree = cKDTree(nib.affines.apply_affine(scan.affine, np.argwhere(spots > limit)))
+    rot, shift = icp_rigid(nib.affines.apply_affine(coarse, contacts_mm), tree, POLISH_RADII_MM)
+    polish = np.eye(4)
+    polish[:3, :3], polish[:3, 3] = rot, shift
+    matrix = polish @ coarse
+    ras = nib.affines.apply_affine(matrix, contacts_mm)
+    return FitResult(vox=nib.affines.apply_affine(np.linalg.inv(scan.affine), ras), ras=ras, dist_mm=tree.query(ras)[0],
+                     method="rigid registration to the metal in an MRI + CT overlay", transform=matrix)
 
 
 def fit_pom_to_ct(pom: pd.DataFrame, ct: CT, metal_hu: float = 2500.0) -> FitResult:
